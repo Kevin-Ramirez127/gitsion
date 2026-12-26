@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"gitsion/backend/internal/model"
+	"gitsion/backend/internal/service"
 )
 
 // Tracker is the service surface the HTTP layer needs.
@@ -14,6 +15,10 @@ type Tracker interface {
 	List(ctx context.Context, owner string) ([]model.Repository, error)
 	Get(ctx context.Context, owner, name string) (*model.Repository, error)
 	Owners(ctx context.Context) ([]model.OwnerSummary, error)
+	Feed(ctx context.Context, query service.FeedQuery) (*service.FeedResult, error)
+	Issues(ctx context.Context, query service.IssuesQuery) (*service.IssuesResult, error)
+	Pulls(ctx context.Context, query service.PullsQuery) (*service.PullsResult, error)
+	Sitemap(ctx context.Context) ([]service.SitemapRepo, error)
 	Track(ctx context.Context, input string) (*model.Repository, error)
 	Untrack(ctx context.Context, owner, name string) (bool, error)
 	Refresh(ctx context.Context, owner, name string) (*model.Repository, error)
@@ -38,6 +43,10 @@ func NewRouter(tracker Tracker, log *slog.Logger, adminToken string) http.Handle
 	mux.HandleFunc("DELETE /api/v1/repos/{owner}/{name}", s.requireAdmin(s.deleteRepo))
 	mux.HandleFunc("POST /api/v1/repos/{owner}/{name}/refresh", s.requireAdmin(s.refreshRepo))
 	mux.HandleFunc("GET /api/v1/owners", s.listOwners)
+	mux.HandleFunc("GET /api/v1/feed", s.feed)
+	mux.HandleFunc("GET /api/v1/issues", s.issues)
+	mux.HandleFunc("GET /api/v1/pulls", s.pulls)
+	mux.HandleFunc("GET /api/v1/sitemap", s.sitemap)
 	mux.HandleFunc("POST /api/v1/sync", s.requireAdmin(s.syncAll))
 	mux.HandleFunc("GET /api/v1/admin/session", s.requireAdmin(s.adminSession))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

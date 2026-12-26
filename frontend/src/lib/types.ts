@@ -90,3 +90,6 @@ export interface OwnerSummary {
   htmlUrl: string;
   repoCount: number;
 }
+
+/** The repository fields embedded in feed, issue and pull request payloads. */
+export type RepositoryRef = Pick<Repository, 'fullName' | 'name' | 'owner'>;

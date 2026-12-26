@@ -1,3 +1,10 @@
+import type { Activity, ActivityKind } from './activity';
+import type {
+  IssueEntry,
+  IssueState,
+  PullRequestEntry,
+  TagCount,
+} from './collections';
 import type { OwnerSummary, Repository } from './types';
 
 const baseURL = (
@@ -79,6 +86,94 @@ export async function getRepository(owner: string, name: string): Promise<Reposi
 export async function listOwners(): Promise<OwnerSummary[]> {
   const data = await request<{ owners: OwnerSummary[] }>('/api/v1/owners');
   return data.owners ?? [];
+}
+
+export interface SitemapRepository {
+  owner: string;
+  name: string;
+  pushedAt: string;
+  issuesUpdatedAt: string;
+  pullsUpdatedAt: string;
+}
+
+/** Loads compact repository metadata for sitemap generation. */
+export async function listSitemap(): Promise<SitemapRepository[]> {
+  const data = await request<{ repositories: SitemapRepository[] }>('/api/v1/sitemap');
+  return data.repositories ?? [];
+}
+
+export interface FeedApiResult {
+  activities: Activity[];
+  filteredCount: number;
+  allActivityCount: number;
+  kindCounts: Record<ActivityKind, number>;
+  labels: Array<{ label: string; count: number }>;
+  owners: OwnerSummary[];
+  totalRepos: number;
+  ownerRepos: number;
+  matchedRepos: number;
+  searchedRepos: number;
+  openIssues: number;
+  reposWithOpenPR: number;
+  lastSync: string;
+  selectedKinds: ActivityKind[];
+  selectedLabels: string[];
+  ranking: Array<{ fullName: string; count: number }>;
+  selectedRepository: string;
+  page: number;
+  pageCount: number;
+  latest: string;
+}
+
+/** Loads the already-filtered dashboard feed and its aggregate counts. */
+export async function getFeed(params: URLSearchParams): Promise<FeedApiResult> {
+  const query = params.toString();
+  return request<FeedApiResult>(`/api/v1/feed${query ? `?${query}` : ''}`);
+}
+
+export interface IssuesApiResult {
+  open: IssueEntry[];
+  closed: IssueEntry[];
+  openCount: number;
+  closedCount: number;
+  openPage: number;
+  closedPage: number;
+  openPageCount: number;
+  closedPageCount: number;
+  allStateCounts: Record<IssueState, number>;
+  stateCounts: Record<IssueState, number>;
+  tagCounts: TagCount[];
+  allIssueCount: number;
+  filteredCount: number;
+  stateScopedCount: number;
+  selectedTags: string[];
+  selectedStates: IssueState[];
+  totalRepos: number;
+}
+
+/** Loads one filtered and paginated issues page from the backend. */
+export async function getIssues(params: URLSearchParams): Promise<IssuesApiResult> {
+  const query = params.toString();
+  return request<IssuesApiResult>(`/api/v1/issues${query ? `?${query}` : ''}`);
+}
+
+export interface PullsApiResult {
+  open: PullRequestEntry[];
+  closed: PullRequestEntry[];
+  openCount: number;
+  closedCount: number;
+  openPage: number;
+  closedPage: number;
+  openPageCount: number;
+  closedPageCount: number;
+  allPullCount: number;
+  totalRepos: number;
+}
+
+/** Loads one paginated pull request page from the backend. */
+export async function getPulls(params: URLSearchParams): Promise<PullsApiResult> {
+  const query = params.toString();
+  return request<PullsApiResult>(`/api/v1/pulls${query ? `?${query}` : ''}`);
 }
 
 export async function trackRepository(repository: string): Promise<Repository> {

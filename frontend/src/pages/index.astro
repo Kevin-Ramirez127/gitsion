@@ -7,12 +7,10 @@ import Flash from '../components/Flash.astro';
 import Icon from '../components/Icon.astro';
 import OwnerChips from '../components/OwnerChips.astro';
 import StatCard from '../components/StatCard.astro';
-import { buildActivityFeed, filterActivityWindow, parseActivityWindow, rankRepositoryActivity, FEED_PAGE_SIZE, type ActivityKind, type ActivityWindow, type FeedView } from '../lib/activity';
-import { ApiError, listOwners, listRepositories } from '../lib/backend';
-import { hasOpenPullRequest, isOpenIssue } from '../lib/collections';
+import { FEED_PAGE_SIZE, parseActivityWindow, type ActivityKind, type ActivityWindow, type FeedView } from '../lib/activity';
+import { ApiError, getFeed } from '../lib/backend';
 import { getHeroCopy, getSiteConfig } from '../lib/config';
 import { plainNumber, relativeTime } from '../lib/format';
-import type { OwnerSummary, Repository } from '../lib/types';
 
 const hero = getHeroCopy();
 const site = getSiteConfig();
@@ -23,7 +21,6 @@ const repositoryKey = repositoryFilter.toLowerCase();
 const query = (searchParams.get('q') ?? '').trim();
 const okMessage = searchParams.get('ok');
 const errorMessage = searchParams.get('error');
-const showAll = searchParams.get('show') === 'all';
 const view: FeedView = searchParams.get('view') === 'user' ? 'user' : 'project';
 const period = parseActivityWindow(searchParams.get('period'));
 const periodOptions: { value: ActivityWindow; label: string }[] = [
@@ -31,24 +28,25 @@ const periodOptions: { value: ActivityWindow; label: string }[] = [
   { value: '30d', label: 'Last 30 days' },
   { value: 'all', label: 'All captured' },
 ];
+const requestedPage = Number.parseInt(searchParams.get('page') ?? '', 10);
 
 const validKinds: ActivityKind[] = ['push', 'pull', 'issue'];
-const selectedKinds = new Set<ActivityKind>(
-  searchParams
-    .getAll('kind')
-    .filter((value): value is ActivityKind => validKinds.includes(value as ActivityKind)),
-);
-const requestedLabels = searchParams.getAll('label');
 
-let repos: Repository[] = [];
-let owners: OwnerSummary[] = [];
+let feed: Awaited<ReturnType<typeof getFeed>> | null = null;
 let loadError = '';
 
 try {
-  [repos, owners] = await Promise.all([
-    listRepositories(ownerFilter || undefined),
-    listOwners(),
-  ]);
+  const apiParams = new URLSearchParams();
+  if (ownerFilter) apiParams.set('owner', ownerFilter);
+  if (repositoryFilter) apiParams.set('repo', repositoryFilter);
+  if (query) apiParams.set('q', query);
+  if (period !== '7d') apiParams.set('period', period);
+  for (const kind of searchParams.getAll('kind')) apiParams.append('kind', kind);
+  for (const label of searchParams.getAll('label')) apiParams.append('label', label);
+  if (Number.isFinite(requestedPage) && requestedPage > 1) {
+    apiParams.set('page', String(requestedPage));
+  }
+  feed = await getFeed(apiParams);
 } catch (error) {
   loadError =
     error instanceof ApiError
@@ -56,94 +54,37 @@ try {
       : 'Could not load the feed. Try again shortly.';
 }
 
-const searchTerms = query.toLowerCase().split(/\s+/).filter(Boolean);
-const matchingRepos =
-  searchTerms.length === 0
-    ? repos
-    : repos.filter((repo) => {
-        const haystack = [
-          repo.name,
-          repo.fullName,
-          repo.owner.login,
-          ...(repo.contributors ?? []).map((contributor) => contributor.login),
-        ]
-          .join(' ')
-          .toLowerCase();
-        return searchTerms.every((term) => haystack.includes(term));
-      });
-
-const searchedRepos = repositoryFilter
-  ? matchingRepos.filter((repo) => repo.fullName.toLowerCase() === repositoryKey)
-  : matchingRepos;
-const activeRepository =
-  matchingRepos.find((repo) => repo.fullName.toLowerCase() === repositoryKey)?.fullName ??
-  repositoryFilter;
-
-const totalIssues = searchedRepos.reduce(
-  (total, repo) => total + repo.issues.filter(isOpenIssue).length,
-  0,
-);
-const reposWithOpenPr = searchedRepos.filter(hasOpenPullRequest).length;
-const lastSync = searchedRepos.reduce<string>((latest, repo) => {
-  if (!repo.lastSyncedAt) return latest;
-  if (!latest) return repo.lastSyncedAt;
-  return new Date(repo.lastSyncedAt) > new Date(latest) ? repo.lastSyncedAt : latest;
-}, '');
+const activities = feed?.activities ?? [];
+const filteredCount = feed?.filteredCount ?? 0;
+const allActivityCount = feed?.allActivityCount ?? 0;
+const ranking = feed?.ranking ?? [];
+const owners = feed?.owners ?? [];
+const ownerRepos = feed?.ownerRepos ?? 0;
+const matchedRepos = feed?.matchedRepos ?? 0;
+const searchedReposCount = feed?.searchedRepos ?? 0;
+const activeRepository = feed?.selectedRepository?.trim() || repositoryFilter;
+const totalIssues = feed?.openIssues ?? 0;
+const reposWithOpenPr = feed?.reposWithOpenPR ?? 0;
+const lastSync = feed?.lastSync ?? '';
+const kindCounts = feed?.kindCounts ?? { push: 0, pull: 0, issue: 0 };
+const labelRows = feed?.labels ?? [];
+const availableLabels = labelRows.map((row) => row.label);
+const labelCounts = new Map(labelRows.map((row) => [row.label, row.count]));
+const selectedKinds = new Set<ActivityKind>(feed?.selectedKinds ?? []);
+const selectedLabels = new Set<string>(feed?.selectedLabels ?? []);
+const currentPage = feed?.page ?? 1;
+const pageCount = feed?.pageCount ?? 1;
+const latestTimestamp = feed?.latest ?? '';
 const activeOwner =
   owners.find((owner) => owner.login.toLowerCase() === ownerFilter.toLowerCase())?.login ??
   ownerFilter;
 const totalTracked = owners.reduce((total, owner) => total + owner.repoCount, 0);
 
-const sourceActivities = filterActivityWindow(buildActivityFeed(matchingRepos), period);
-const allActivities = repositoryFilter
-  ? sourceActivities.filter((activity) => activity.repo.fullName.toLowerCase() === repositoryKey)
-  : sourceActivities;
-
-const availableLabels = [
-  ...new Set(
-    matchingRepos.flatMap((repo) =>
-      repo.issues.filter(isOpenIssue).flatMap((issue) => issue.labels),
-    ),
-  ),
-].sort((a, b) => a.localeCompare(b));
-const availableLabelSet = new Set(availableLabels);
-const selectedLabels = new Set(requestedLabels.filter((label) => availableLabelSet.has(label)));
-
-const kindCounts: Record<ActivityKind, number> = { push: 0, pull: 0, issue: 0 };
-const labelCounts = new Map<string, number>();
-
-for (const activity of allActivities) {
-  kindCounts[activity.kind] += 1;
-
-  if (activity.kind === 'issue') {
-    for (const label of new Set(activity.labels ?? [])) {
-      labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
-    }
-  }
-}
-
-const filteredActivities = sourceActivities.filter((activity) => {
-  if (selectedKinds.size > 0 && !selectedKinds.has(activity.kind)) return false;
-  if (selectedLabels.size > 0) {
-    if (activity.kind !== 'issue') return false;
-    if (!(activity.labels ?? []).some((label) => selectedLabels.has(label))) return false;
-  }
-  return true;
-});
-
-// Keep the ranking's comparison context while one repository is selected.
-const repositoryRanking = rankRepositoryActivity(filteredActivities);
-const activities = repositoryFilter
-  ? filteredActivities.filter((activity) => activity.repo.fullName.toLowerCase() === repositoryKey)
-  : filteredActivities;
-
-const visibleActivities = showAll ? activities : activities.slice(0, FEED_PAGE_SIZE);
-const truncated = !showAll && activities.length > FEED_PAGE_SIZE;
-const latestActivity = activities[0];
+const visibleActivities = activities;
 const hasFilters = selectedKinds.size > 0 || selectedLabels.size > 0;
 const activitySummary = hasFilters
-  ? `${plainNumber(activities.length)} of ${plainNumber(allActivities.length)} activities`
-  : `${plainNumber(activities.length)} ${activities.length === 1 ? 'activity' : 'activities'}`;
+  ? `${plainNumber(filteredCount)} of ${plainNumber(allActivityCount)} activities`
+  : `${plainNumber(filteredCount)} ${filteredCount === 1 ? 'activity' : 'activities'}`;
 
 // Any query string is a filtered, paginated or transient view: canonicalize to
 // the clean dashboard and keep it out of the index.
@@ -172,7 +113,7 @@ interface FeedQuery {
   period: ActivityWindow;
   kinds: ActivityKind[];
   labels: string[];
-  showAll: boolean;
+  page: number;
 }
 
 function feedQuery(overrides: Partial<FeedQuery> = {}): string {
@@ -183,7 +124,7 @@ function feedQuery(overrides: Partial<FeedQuery> = {}): string {
   const nextPeriod = overrides.period ?? period;
   const kinds = overrides.kinds ?? [...selectedKinds];
   const labels = overrides.labels ?? [...selectedLabels];
-  const all = overrides.showAll ?? showAll;
+  const page = overrides.page ?? 1;
 
   const params = new URLSearchParams();
   if (owner) params.set('owner', owner);
@@ -193,7 +134,7 @@ function feedQuery(overrides: Partial<FeedQuery> = {}): string {
   if (nextPeriod !== '7d') params.set('period', nextPeriod);
   for (const kind of kinds) params.append('kind', kind);
   for (const label of labels) params.append('label', label);
-  if (all) params.set('show', 'all');
+  if (page > 1) params.set('page', String(page));
 
   const search = params.toString();
   return search ? `/?${search}` : '/';
@@ -220,6 +161,7 @@ function labelHref(label: string): string {
   }
   return feedQuery({ labels: [...next] });
 }
+
 ---
 
 <Layout
@@ -287,7 +229,7 @@ function labelHref(label: string): string {
     </div>
     <p class="search-hint">
       {query
-        ? `${plainNumber(matchingRepos.length)} of ${plainNumber(repos.length)} projects match “${query}”.`
+        ? `${plainNumber(matchedRepos)} of ${plainNumber(ownerRepos)} projects match “${query}”.`
         : 'Matches repository names, owners and known contributors.'}
     </p>
     {ownerFilter && <input type="hidden" name="owner" value={ownerFilter} />}
@@ -296,19 +238,18 @@ function labelHref(label: string): string {
     {period !== '7d' && <input type="hidden" name="period" value={period} />}
     {[...selectedKinds].map((kind) => <input type="hidden" name="kind" value={kind} />)}
     {[...selectedLabels].map((label) => <input type="hidden" name="label" value={label} />)}
-    {showAll && <input type="hidden" name="show" value="all" />}
   </form>
 
   <section class="stats" aria-label="Dashboard summary">
     <StatCard
       label="Activities"
-      value={plainNumber(allActivities.length)}
+      value={plainNumber(allActivityCount)}
       hint="pushes, pull requests & issues"
       icon="commit"
     />
     <StatCard
       label="Repositories"
-      value={plainNumber(searchedRepos.length)}
+      value={plainNumber(searchedReposCount)}
       hint={
         repositoryFilter
           ? `filtered by ${activeRepository}`
@@ -338,7 +279,7 @@ function labelHref(label: string): string {
     />
   </section>
 
-  {repos.length > 0 && (
+  {ownerRepos > 0 && (
     <nav class="activity-period filter-row" aria-label="Activity period">
       <span class="filter-label">Period</span>
       {periodOptions.map((option) => (
@@ -355,7 +296,7 @@ function labelHref(label: string): string {
 
   <div class="feed-controls">
     <ActivityRanking
-      ranking={repositoryRanking}
+      ranking={ranking}
       selectedRepository={activeRepository}
       hrefFor={(fullName) => feedQuery({ repo: fullName.toLowerCase() === repositoryKey ? '' : fullName })}
       clearHref={feedQuery({ repo: '' })}
@@ -383,7 +324,7 @@ function labelHref(label: string): string {
       </details>
     )}
 
-    {repos.length > 0 && (
+    {ownerRepos > 0 && (
       <details class="filters" data-collapsible="filters">
         <summary class="filters-head">
           <span class="filters-title" id="filters-title">Filter feed</span>
@@ -414,7 +355,7 @@ function labelHref(label: string): string {
               class:list={['filter-chip', { 'is-active': selectedKinds.size === 0 }]}
               href={kindHref(null)}
             >
-              All <span class="filter-count">{plainNumber(allActivities.length)}</span>
+              All <span class="filter-count">{plainNumber(allActivityCount)}</span>
             </a>
             <a
               class:list={['filter-chip', { 'is-active': selectedKinds.has('push') }]}
@@ -468,12 +409,12 @@ function labelHref(label: string): string {
     </h2>
     <span class="section-note" data-feed-summary>
       {activitySummary}
-      {truncated && ` · showing ${plainNumber(visibleActivities.length)}`}
-      {latestActivity && ` · latest ${relativeTime(latestActivity.timestamp)}`}
+      {pageCount > 1 && ` · page ${plainNumber(currentPage)} of ${plainNumber(pageCount)}`}
+      {latestTimestamp && ` · latest ${relativeTime(latestTimestamp)}`}
     </span>
   </div>
 
-  {repositoryFilter && searchedRepos.length === 0 && repos.length > 0 ? (
+  {repositoryFilter && searchedReposCount === 0 && ownerRepos > 0 ? (
     <EmptyState
       title="Selected repository is outside these filters"
       text="Clear the repository filter or adjust your search and owner filters."
@@ -481,9 +422,9 @@ function labelHref(label: string): string {
     >
       <a class="btn" href={feedQuery({ repo: '' })}>Clear repository filter</a>
     </EmptyState>
-  ) : repos.length > 0 && activities.length > 0 ? (
+  ) : ownerRepos > 0 && filteredCount > 0 ? (
     <ActivityFeed activities={visibleActivities} view={view} />
-  ) : repos.length > 0 && allActivities.length > 0 ? (
+  ) : ownerRepos > 0 && allActivityCount > 0 ? (
     <EmptyState
       title="No activity matches these filters"
       text="Try widening the activity type or issue label filters to see more of the feed."
@@ -491,7 +432,7 @@ function labelHref(label: string): string {
     >
       <a class="btn" href={feedQuery({ kinds: [], labels: [] })}>Clear filters</a>
     </EmptyState>
-  ) : query && matchingRepos.length === 0 && repos.length > 0 ? (
+  ) : query && matchedRepos === 0 && ownerRepos > 0 ? (
     <EmptyState
       title={`No projects match “${query}”`}
       text="Search covers project names, owners and known contributors. Try a shorter term or clear the search."
@@ -499,7 +440,7 @@ function labelHref(label: string): string {
     >
       <a class="btn" href={feedQuery({ q: '' })}>Clear search</a>
     </EmptyState>
-  ) : repos.length > 0 && period !== 'all' ? (
+  ) : ownerRepos > 0 && period !== 'all' ? (
     <EmptyState
       title="No captured activity in this period"
       text="Try a longer period or explore all captured activity. Older activity may no longer be available."
@@ -507,7 +448,7 @@ function labelHref(label: string): string {
     >
       <a class="btn" href={feedQuery({ period: 'all' })}>Show all captured activity</a>
     </EmptyState>
-  ) : repos.length > 0 ? (
+  ) : ownerRepos > 0 ? (
     <EmptyState
       title="No activity captured yet"
       text="No pushes, pull requests or issues have been recorded yet. The feed updates automatically."
@@ -529,17 +470,21 @@ function labelHref(label: string): string {
     />
   )}
 
-  {activities.length > FEED_PAGE_SIZE && (
+  {pageCount > 1 && (
     <div class="feed-more">
-      {showAll ? (
-        <a class="btn btn-ghost" href={feedQuery({ showAll: false })}>
-          Show latest {plainNumber(FEED_PAGE_SIZE)}
+      {currentPage > 1 ? (
+        <a class="btn btn-ghost" href={feedQuery({ page: currentPage - 1 })}>
+          Newer activities
         </a>
-      ) : (
-        <a class="btn" href={feedQuery({ showAll: true })}>
-          Show all {plainNumber(activities.length)} activities
+      ) : null}
+      {currentPage < pageCount ? (
+        <a class="btn" href={feedQuery({ page: currentPage + 1 })}>
+          Older activities
+          <span class="feed-show-more-count">
+            +{plainNumber(Math.min(FEED_PAGE_SIZE, filteredCount - currentPage * FEED_PAGE_SIZE))}
+          </span>
         </a>
-      )}
+      ) : null}
     </div>
   )}
   </div>

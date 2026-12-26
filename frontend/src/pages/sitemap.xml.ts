@@ -1,8 +1,7 @@
 import type { APIRoute } from 'astro';
-import { listRepositories } from '../lib/backend';
+import { listSitemap, type SitemapRepository } from '../lib/backend';
 import { repositoryPath } from '../lib/format';
 import { absoluteUrl, isSiteUrlConfigured } from '../lib/seo';
-import type { Repository } from '../lib/types';
 
 interface SitemapEntry {
   route: string;
@@ -24,11 +23,6 @@ function latest(values: Array<string | null | undefined>): string | undefined {
   return newest === undefined ? undefined : new Date(newest).toISOString();
 }
 
-function pullRequests(repo: Repository) {
-  if (repo.pullRequests?.length) return repo.pullRequests;
-  return repo.latestPr ? [repo.latestPr] : [];
-}
-
 function xmlEscape(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -44,9 +38,9 @@ function xmlEscape(value: string): string {
  * deliberately excluded because they canonicalize to these clean URLs.
  */
 export const GET: APIRoute = async ({ url, request }) => {
-  let repos: Repository[] = [];
+  let repos: SitemapRepository[] = [];
   try {
-    repos = await listRepositories();
+    repos = await listSitemap();
   } catch {
     // The static pages are still useful when the backend is unavailable.
   }
@@ -54,16 +48,12 @@ export const GET: APIRoute = async ({ url, request }) => {
   const homeUpdated = latest(
     repos.flatMap((repo) => [
       repo.pushedAt,
-      ...repo.issues.map((issue) => issue.updatedAt),
-      ...pullRequests(repo).map((pr) => pr.updatedAt),
+      repo.issuesUpdatedAt,
+      repo.pullsUpdatedAt,
     ]),
   );
-  const issuesUpdated = latest(
-    repos.flatMap((repo) => repo.issues.map((issue) => issue.updatedAt)),
-  );
-  const pullsUpdated = latest(
-    repos.flatMap((repo) => pullRequests(repo).map((pr) => pr.updatedAt)),
-  );
+  const issuesUpdated = latest(repos.map((repo) => repo.issuesUpdatedAt));
+  const pullsUpdated = latest(repos.map((repo) => repo.pullsUpdatedAt));
 
   const entries: SitemapEntry[] = [
     { route: '/', lastmod: homeUpdated, changefreq: 'hourly', priority: '1.0' },
@@ -73,11 +63,11 @@ export const GET: APIRoute = async ({ url, request }) => {
 
   for (const repo of repos) {
     entries.push({
-      route: repositoryPath(repo.owner.login, repo.name),
+      route: repositoryPath(repo.owner, repo.name),
       lastmod: latest([
         repo.pushedAt,
-        ...repo.issues.map((issue) => issue.updatedAt),
-        ...pullRequests(repo).map((pr) => pr.updatedAt),
+        repo.issuesUpdatedAt,
+        repo.pullsUpdatedAt,
       ]),
       changefreq: 'daily',
       priority: '0.8',
