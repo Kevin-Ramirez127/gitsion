@@ -69,6 +69,7 @@ type Tracker struct {
 	concurrency    int
 	manualCooldown time.Duration
 	group          singleflight.Group
+	viewCache      viewCache
 
 	mu          sync.Mutex
 	lastManual  map[string]time.Time
@@ -83,8 +84,7 @@ func NewTracker(st store.RepositoryStore, gh GitHubClient, log *slog.Logger, syn
 	if concurrency < 1 {
 		concurrency = 1
 	}
-	return &Tracker{
-		store:          st,
+	t := &Tracker{
 		github:         gh,
 		log:            log,
 		syncInterval:   syncInterval,
@@ -92,6 +92,8 @@ func NewTracker(st store.RepositoryStore, gh GitHubClient, log *slog.Logger, syn
 		manualCooldown: manualCooldown,
 		lastManual:     make(map[string]time.Time),
 	}
+	t.store = &invalidatingStore{RepositoryStore: st, invalidate: t.viewCache.invalidate}
+	return t
 }
 
 // Start launches the initial sync and the periodic refresh loop.
@@ -141,21 +143,17 @@ func (t *Tracker) syncAllLogged(ctx context.Context, force bool) {
 	t.log.Info("repository sync finished", attrs...)
 }
 
-// List returns tracked repositories, optionally filtered by owner.
+// List returns tracked repositories, optionally filtered by owner. They come
+// from the view cache and share its data, so callers must not modify them.
 func (t *Tracker) List(ctx context.Context, owner string) ([]model.Repository, error) {
-	repos, err := t.store.List(ctx, owner)
+	data, err := t.views(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if repos == nil {
-		repos = []model.Repository{}
-	}
-	for i := range repos {
-		normalize(&repos[i])
-	}
-	public := make([]model.Repository, 0, len(repos))
-	for _, repo := range repos {
-		if !isPublicRepository(repo) {
+	ownerKey := strings.ToLower(strings.TrimSpace(owner))
+	public := make([]model.Repository, 0, len(data.repos))
+	for _, repo := range data.repos {
+		if ownerKey != "" && repo.Owner.LoginKey != ownerKey {
 			continue
 		}
 		public = append(public, repo)
@@ -181,11 +179,11 @@ func (t *Tracker) Get(ctx context.Context, owner, name string) (*model.Repositor
 
 // Owners aggregates tracked repositories by owner.
 func (t *Tracker) Owners(ctx context.Context) ([]model.OwnerSummary, error) {
-	repos, err := t.store.List(ctx, "")
+	data, err := t.views(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return ownersFromRepos(repos), nil
+	return ownersFromRepos(data.repos), nil
 }
 
 func ownersFromRepos(repos []model.Repository) []model.OwnerSummary {
