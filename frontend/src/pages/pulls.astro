@@ -3,27 +3,29 @@ import Layout from '../layouts/Layout.astro';
 import EmptyState from '../components/EmptyState.astro';
 import Icon from '../components/Icon.astro';
 import PullRequestList from '../components/PullRequestList.astro';
-import { ApiError, listRepositories } from '../lib/backend';
-import {
-  collectPullRequests,
-  sortPullRequestEntries,
-} from '../lib/collections';
+import { ApiError, getPulls } from '../lib/backend';
 import { getSiteConfig } from '../lib/config';
 import { plainNumber } from '../lib/format';
-import type { Repository } from '../lib/types';
 
 const site = getSiteConfig();
 const PAGE_SIZE = 10;
 
 const searchParams = Astro.url.searchParams;
-const showAllOpen = searchParams.get('open') === 'all';
-const showAllClosed = searchParams.get('closed') === 'all';
+const requestedOpenPage = Number.parseInt(searchParams.get('openPage') ?? '', 10);
+const requestedClosedPage = Number.parseInt(searchParams.get('closedPage') ?? '', 10);
 
-let repos: Repository[] = [];
+let result: Awaited<ReturnType<typeof getPulls>> | null = null;
 let loadError = '';
 
 try {
-  repos = await listRepositories();
+  const apiParams = new URLSearchParams();
+  if (Number.isFinite(requestedOpenPage) && requestedOpenPage > 1) {
+    apiParams.set('openPage', String(requestedOpenPage));
+  }
+  if (Number.isFinite(requestedClosedPage) && requestedClosedPage > 1) {
+    apiParams.set('closedPage', String(requestedClosedPage));
+  }
+  result = await getPulls(apiParams);
 } catch (error) {
   loadError =
     error instanceof ApiError
@@ -31,33 +33,28 @@ try {
       : 'Could not load pull requests. Try again shortly.';
 }
 
-const allPullRequests = collectPullRequests(repos);
-const openPullRequests = sortPullRequestEntries(
-  allPullRequests.filter(({ pr }) => pr.state === 'open'),
-  false,
-);
-const closedPullRequests = sortPullRequestEntries(
-  allPullRequests.filter(({ pr }) => pr.state !== 'open'),
-  true,
-);
-const visibleOpen = showAllOpen ? openPullRequests : openPullRequests.slice(0, PAGE_SIZE);
-const visibleClosed = showAllClosed
-  ? closedPullRequests
-  : closedPullRequests.slice(0, PAGE_SIZE);
-const openTruncated = !showAllOpen && openPullRequests.length > PAGE_SIZE;
-const closedTruncated = !showAllClosed && closedPullRequests.length > PAGE_SIZE;
+const totalRepos = result?.totalRepos ?? 0;
+const allPullCount = result?.allPullCount ?? 0;
+const openCount = result?.openCount ?? 0;
+const closedCount = result?.closedCount ?? 0;
+const visibleOpen = result?.open ?? [];
+const visibleClosed = result?.closed ?? [];
+const openPage = result?.openPage ?? 1;
+const closedPage = result?.closedPage ?? 1;
+const openPageCount = result?.openPageCount ?? 1;
+const closedPageCount = result?.closedPageCount ?? 1;
 // Any query string is a paginated variant of the clean pull request page.
 const filteredView = Astro.url.search.length > 0;
 const seoTitle = `Pull requests · ${site.name}`;
 const seoDescription = `Open, merged and closed pull requests across repositories tracked on ${site.name}.`;
 
-function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}): string {
-  const openAll = overrides.openAll ?? showAllOpen;
-  const closedAll = overrides.closedAll ?? showAllClosed;
+function pullsQuery(overrides: { openPage?: number; closedPage?: number } = {}): string {
+  const openPage = overrides.openPage ?? 1;
+  const closedPage = overrides.closedPage ?? 1;
 
   const params = new URLSearchParams();
-  if (openAll) params.set('open', 'all');
-  if (closedAll) params.set('closed', 'all');
+  if (openPage > 1) params.set('openPage', String(openPage));
+  if (closedPage > 1) params.set('closedPage', String(closedPage));
 
   const search = params.toString();
   return search ? `/pulls?${search}` : '/pulls';
@@ -92,9 +89,9 @@ function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}):
       <div class="track-form">
         <p class="form-label">At a glance</p>
         <p class="form-hint">
-          {plainNumber(openPullRequests.length)} open · {plainNumber(closedPullRequests.length)}
-          {' '}closed or merged across {plainNumber(repos.length)}
-          {' '}{repos.length === 1 ? 'repository' : 'repositories'}.
+          {plainNumber(openCount)} open · {plainNumber(closedCount)}
+          {' '}closed or merged across {plainNumber(totalRepos)}
+          {' '}{totalRepos === 1 ? 'repository' : 'repositories'}.
         </p>
       </div>
     </div>
@@ -110,7 +107,7 @@ function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}):
     </div>
   )}
 
-  {repos.length === 0 && !loadError ? (
+  {totalRepos === 0 && !loadError ? (
     <EmptyState
       title="Nothing tracked yet"
       text="No repositories are tracked on this instance yet, so there are no pull requests to show."
@@ -118,7 +115,7 @@ function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}):
     >
       <a class="btn" href="/">Back to dashboard</a>
     </EmptyState>
-  ) : allPullRequests.length === 0 && !loadError ? (
+  ) : allPullCount === 0 && !loadError ? (
     <EmptyState
       title="No pull requests cached yet"
       text="Pull requests will appear here after the next successful sync of a tracked repository."
@@ -126,15 +123,15 @@ function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}):
     >
       <a class="btn" href="/">Back to dashboard</a>
     </EmptyState>
-  ) : allPullRequests.length > 0 ? (
+  ) : allPullCount > 0 ? (
     <>
       <section class="collection-section" aria-labelledby="open-pulls-title">
         <div class="section-head">
           <h2 class="section-title" id="open-pulls-title">Open pull requests</h2>
           <span class="section-note">
-            {plainNumber(openPullRequests.length)}
-            {' '}{openPullRequests.length === 1 ? 'pull request' : 'pull requests'}
-            {openTruncated && ` · showing ${plainNumber(visibleOpen.length)}`}
+            {plainNumber(openCount)}
+            {' '}{openCount === 1 ? 'pull request' : 'pull requests'}
+            {openPageCount > 1 && ` · page ${plainNumber(openPage)} of ${plainNumber(openPageCount)}`}
           </span>
         </div>
         <PullRequestList
@@ -142,20 +139,21 @@ function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}):
           showRepo
           emptyText="No open pull requests. Nothing is waiting for review."
         />
-        {openPullRequests.length > PAGE_SIZE && (
+        {openPageCount > 1 && (
           <div class="feed-more">
-            {showAllOpen ? (
-              <a class="btn btn-ghost" href={pullsQuery({ openAll: false })}>
-                Show first {plainNumber(PAGE_SIZE)}
+            {openPage > 1 ? (
+              <a class="btn btn-ghost" href={pullsQuery({ openPage: openPage - 1 })}>
+                Newer open pull requests
               </a>
-            ) : (
-              <a class="btn" href={pullsQuery({ openAll: true })}>
-                Show more open pull requests
+            ) : null}
+            {openPage < openPageCount ? (
+              <a class="btn" href={pullsQuery({ openPage: openPage + 1 })}>
+                Older open pull requests
                 <span class="feed-show-more-count">
-                  +{plainNumber(openPullRequests.length - PAGE_SIZE)}
+                  +{plainNumber(Math.min(PAGE_SIZE, openCount - openPage * PAGE_SIZE))}
                 </span>
               </a>
-            )}
+            ) : null}
           </div>
         )}
       </section>
@@ -164,9 +162,9 @@ function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}):
         <div class="section-head">
           <h2 class="section-title" id="closed-pulls-title">Closed &amp; merged</h2>
           <span class="section-note">
-            {plainNumber(closedPullRequests.length)}
-            {' '}{closedPullRequests.length === 1 ? 'pull request' : 'pull requests'}
-            {closedTruncated && ` · showing ${plainNumber(visibleClosed.length)}`}
+            {plainNumber(closedCount)}
+            {' '}{closedCount === 1 ? 'pull request' : 'pull requests'}
+            {closedPageCount > 1 && ` · page ${plainNumber(closedPage)} of ${plainNumber(closedPageCount)}`}
           </span>
         </div>
         <PullRequestList
@@ -174,20 +172,21 @@ function pullsQuery(overrides: { openAll?: boolean; closedAll?: boolean } = {}):
           showRepo
           emptyText="No closed or merged pull requests cached yet."
         />
-        {closedPullRequests.length > PAGE_SIZE && (
+        {closedPageCount > 1 && (
           <div class="feed-more">
-            {showAllClosed ? (
-              <a class="btn btn-ghost" href={pullsQuery({ closedAll: false })}>
-                Show first {plainNumber(PAGE_SIZE)}
+            {closedPage > 1 ? (
+              <a class="btn btn-ghost" href={pullsQuery({ closedPage: closedPage - 1 })}>
+                Newer closed pull requests
               </a>
-            ) : (
-              <a class="btn" href={pullsQuery({ closedAll: true })}>
-                Show more closed pull requests
+            ) : null}
+            {closedPage < closedPageCount ? (
+              <a class="btn" href={pullsQuery({ closedPage: closedPage + 1 })}>
+                Older closed pull requests
                 <span class="feed-show-more-count">
-                  +{plainNumber(closedPullRequests.length - PAGE_SIZE)}
+                  +{plainNumber(Math.min(PAGE_SIZE, closedCount - closedPage * PAGE_SIZE))}
                 </span>
               </a>
-            )}
+            ) : null}
           </div>
         )}
       </section>

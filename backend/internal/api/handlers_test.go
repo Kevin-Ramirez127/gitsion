@@ -350,6 +350,53 @@ func TestUnknownRoute(t *testing.T) {
 	}
 }
 
+func TestFeedRouteParsesFiltersAndPage(t *testing.T) {
+	var got service.FeedQuery
+	handler := newTestRouter(&fakeTracker{
+		feedFn: func(_ context.Context, query service.FeedQuery) (*service.FeedResult, error) {
+			got = query
+			return &service.FeedResult{Activities: []service.FeedActivity{}}, nil
+		},
+	})
+	rec := do(t, handler, http.MethodGet,
+		"/api/v1/feed?owner=acme&q=widget&repo=acme%2Fwidget&period=30d&kind=push&kind=pull&label=bug&page=3", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	if got.Owner != "acme" || got.Query != "widget" || got.Repo != "acme/widget" ||
+		got.Period != "30d" || got.Page != 3 || len(got.Kinds) != 2 ||
+		len(got.Labels) != 1 || got.Labels[0] != "bug" {
+		t.Fatalf("query = %+v", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "public") {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+}
+
+func TestIssuesAndPullsRoutesParsePages(t *testing.T) {
+	var issues service.IssuesQuery
+	var pulls service.PullsQuery
+	handler := newTestRouter(&fakeTracker{
+		issuesFn: func(_ context.Context, query service.IssuesQuery) (*service.IssuesResult, error) {
+			issues = query
+			return &service.IssuesResult{}, nil
+		},
+		pullsFn: func(_ context.Context, query service.PullsQuery) (*service.PullsResult, error) {
+			pulls = query
+			return &service.PullsResult{}, nil
+		},
+	})
+	rec := do(t, handler, http.MethodGet, "/api/v1/issues?tag=bug&state=closed&openPage=2&closedPage=4", "")
+	if rec.Code != http.StatusOK || issues.OpenPage != 2 || issues.ClosedPage != 4 ||
+		len(issues.Tags) != 1 || len(issues.States) != 1 {
+		t.Fatalf("issues status=%d query=%+v", rec.Code, issues)
+	}
+	rec = do(t, handler, http.MethodGet, "/api/v1/pulls?openPage=2&closedPage=3", "")
+	if rec.Code != http.StatusOK || pulls.OpenPage != 2 || pulls.ClosedPage != 3 {
+		t.Fatalf("pulls status=%d query=%+v", rec.Code, pulls)
+	}
+}
+
 // --- helpers ----------------------------------------------------------------
 
 const testAdminToken = "test-admin-token"
@@ -395,6 +442,10 @@ type fakeTracker struct {
 	listFn    func(context.Context, string) ([]model.Repository, error)
 	getFn     func(context.Context, string, string) (*model.Repository, error)
 	ownersFn  func(context.Context) ([]model.OwnerSummary, error)
+	feedFn    func(context.Context, service.FeedQuery) (*service.FeedResult, error)
+	issuesFn  func(context.Context, service.IssuesQuery) (*service.IssuesResult, error)
+	pullsFn   func(context.Context, service.PullsQuery) (*service.PullsResult, error)
+	sitemapFn func(context.Context) ([]service.SitemapRepo, error)
 	trackFn   func(context.Context, string) (*model.Repository, error)
 	untrackFn func(context.Context, string, string) (bool, error)
 	refreshFn func(context.Context, string, string) (*model.Repository, error)
@@ -421,6 +472,34 @@ func (f *fakeTracker) Owners(ctx context.Context) ([]model.OwnerSummary, error) 
 		return f.ownersFn(ctx)
 	}
 	return []model.OwnerSummary{}, nil
+}
+
+func (f *fakeTracker) Feed(ctx context.Context, query service.FeedQuery) (*service.FeedResult, error) {
+	if f.feedFn != nil {
+		return f.feedFn(ctx, query)
+	}
+	return &service.FeedResult{Activities: []service.FeedActivity{}}, nil
+}
+
+func (f *fakeTracker) Issues(ctx context.Context, query service.IssuesQuery) (*service.IssuesResult, error) {
+	if f.issuesFn != nil {
+		return f.issuesFn(ctx, query)
+	}
+	return &service.IssuesResult{}, nil
+}
+
+func (f *fakeTracker) Pulls(ctx context.Context, query service.PullsQuery) (*service.PullsResult, error) {
+	if f.pullsFn != nil {
+		return f.pullsFn(ctx, query)
+	}
+	return &service.PullsResult{}, nil
+}
+
+func (f *fakeTracker) Sitemap(ctx context.Context) ([]service.SitemapRepo, error) {
+	if f.sitemapFn != nil {
+		return f.sitemapFn(ctx)
+	}
+	return []service.SitemapRepo{}, nil
 }
 
 func (f *fakeTracker) Track(ctx context.Context, input string) (*model.Repository, error) {

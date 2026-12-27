@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import http from 'node:http';
 import test from 'node:test';
 import { ADMIN_COOKIE, createAdminSession, SESSION_TTL_SECONDS } from '../../src/lib/auth.ts';
+import { buildActivityFeed, filterActivityWindow, parseActivityWindow, rankRepositoryActivity } from '../../src/lib/activity.ts';
+import { hasOpenPullRequest, isOpenIssue } from '../../src/lib/collections.ts';
 
 const token = 'integration-test-token';
 const secret = 'integration-test-secret';
@@ -119,6 +121,84 @@ test('built dashboard protects mutations and renders cached activity accurately'
     }
     if (req.url === '/api/v1/owners') {
       return res.end(JSON.stringify({ owners: [{ ...user('acme'), repoCount: 1 }] }));
+    }
+    if (req.url === '/api/v1/feed') {
+      const ref = {
+        fullName: 'acme/widget',
+        name: 'widget',
+        owner: { login: 'acme', avatarUrl: user('acme').avatarUrl },
+      };
+      return res.end(JSON.stringify({
+        activities: [
+          {
+            id: 'pull:acme/widget#3',
+            kind: 'pull',
+            action: 'merged',
+            timestamp: '2026-02-04T00:00:00.000Z',
+            actor: user('maintainer'),
+            title: newest.title,
+            url: newest.htmlUrl,
+            repo: ref,
+            number: 3,
+          },
+          {
+            id: 'pull:acme/widget#2',
+            kind: 'pull',
+            action: 'merged',
+            timestamp: '2026-02-03T00:00:00.000Z',
+            title: unknown.title,
+            url: unknown.htmlUrl,
+            repo: ref,
+            number: 2,
+          },
+          {
+            id: 'pull:acme/widget#1',
+            kind: 'pull',
+            action: 'opened',
+            timestamp: '2026-02-01T00:00:00.000Z',
+            actor: user('bob'),
+            title: older.title,
+            url: older.htmlUrl,
+            repo: ref,
+            number: 1,
+          },
+        ],
+        filteredCount: 3,
+        allActivityCount: 3,
+        kindCounts: { push: 0, pull: 3, issue: 0 },
+        labels: [],
+        owners: [{ ...user('acme'), repoCount: 1 }],
+        totalRepos: 1,
+        ownerRepos: 1,
+        matchedRepos: 1,
+        searchedRepos: 1,
+        openIssues: 0,
+        reposWithOpenPR: 1,
+        lastSync: repo.lastSyncedAt,
+        selectedKinds: [],
+        selectedLabels: [],
+        ranking: [{ fullName: 'acme/widget', count: 3 }],
+        selectedRepository: '',
+        page: 1,
+        pageCount: 1,
+        latest: '2026-02-04T00:00:00.000Z',
+      }));
+    }
+    if (req.url === '/api/v1/issues') {
+      return res.end(JSON.stringify({
+        open: [], closed: [], openCount: 0, closedCount: 0,
+        openPage: 1, closedPage: 1, openPageCount: 1, closedPageCount: 1,
+        allStateCounts: { open: 0, closed: 0 }, stateCounts: { open: 0, closed: 0 },
+        tagCounts: [], allIssueCount: 0, filteredCount: 0, stateScopedCount: 0,
+        selectedTags: [], selectedStates: [], totalRepos: 1,
+      }));
+    }
+    if (req.url === '/api/v1/pulls') {
+      return res.end(JSON.stringify({
+        open: [], closed: [], openCount: 0, closedCount: 0,
+        openPage: 1, closedPage: 1, openPageCount: 1, closedPageCount: 1,
+        allPullCount: 0, totalRepos: 1,
+      }));
     }
     if (req.url === '/api/v1/sync') {
       res.statusCode = 202;
@@ -248,6 +328,121 @@ test('repository ranking counts the full feed and filters exact repositories', a
   const backend = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://backend.test');
     res.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/api/v1/feed') {
+      const ownerFilter = (url.searchParams.get('owner') ?? '').trim().toLowerCase();
+      const terms = (url.searchParams.get('q') ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const repoFilter = (url.searchParams.get('repo') ?? '').trim();
+      const repoKey = repoFilter.toLowerCase();
+      const period = parseActivityWindow(url.searchParams.get('period'));
+      const validKinds = ['push', 'pull', 'issue'];
+      const selectedKinds = [...new Set(url.searchParams.getAll('kind').filter(kind => validKinds.includes(kind)))];
+      const pageRequested = Number.parseInt(url.searchParams.get('page') ?? '', 10);
+      const ownerRepos = fixtures.filter(repository =>
+        !ownerFilter || repository.owner.login.toLowerCase() === ownerFilter);
+      const matchingRepos = ownerRepos.filter(repository => {
+        if (terms.length === 0) return true;
+        const haystack = [
+          repository.name,
+          repository.fullName,
+          repository.owner.login,
+          ...(repository.contributors ?? []).map(contributor => contributor.login),
+        ].join(' ').toLowerCase();
+        return terms.every(term => haystack.includes(term));
+      });
+      const searchedRepos = repoKey
+        ? matchingRepos.filter(repository => repository.fullName.toLowerCase() === repoKey)
+        : matchingRepos;
+      const activeRepository = repoFilter
+        ? matchingRepos.find(repository => repository.fullName.toLowerCase() === repoKey)?.fullName ?? repoFilter
+        : '';
+      const source = filterActivityWindow(buildActivityFeed(matchingRepos), period);
+      const statsSource = repoKey
+        ? source.filter(activity => activity.repo.fullName.toLowerCase() === repoKey)
+        : source;
+      const availableLabels = [...new Set(
+        matchingRepos.flatMap(repository =>
+          repository.issues.filter(isOpenIssue).flatMap(issue => issue.labels)),
+      )].sort((a, b) => a.localeCompare(b));
+      const selectedLabels = [...new Set(
+        url.searchParams.getAll('label').filter(label => availableLabels.includes(label)),
+      )];
+      const kindCounts = { push: 0, pull: 0, issue: 0 };
+      const labelCounts = new Map();
+      for (const activity of statsSource) {
+        kindCounts[activity.kind] += 1;
+        if (activity.kind === 'issue') {
+          for (const label of new Set(activity.labels ?? [])) {
+            labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+          }
+        }
+      }
+      const filteredAll = source.filter(activity => {
+        if (selectedKinds.length > 0 && !selectedKinds.includes(activity.kind)) return false;
+        if (selectedLabels.length > 0) {
+          if (activity.kind !== 'issue') return false;
+          if (!(activity.labels ?? []).some(label => selectedLabels.includes(label))) return false;
+        }
+        return true;
+      });
+      const ranking = rankRepositoryActivity(filteredAll);
+      const filtered = repoKey
+        ? filteredAll.filter(activity => activity.repo.fullName.toLowerCase() === repoKey)
+        : filteredAll;
+      const pageCount = Math.max(1, Math.ceil(filtered.length / 100));
+      const page = Math.min(Math.max(1, Number.isFinite(pageRequested) ? pageRequested : 1), pageCount);
+      const latest = filtered[0]?.timestamp ?? '';
+      const activities = filtered
+        .slice((page - 1) * 100, page * 100)
+        .map(activity => ({
+          ...activity,
+          repo: {
+            fullName: activity.repo.fullName,
+            name: activity.repo.name,
+            owner: activity.repo.owner,
+            htmlUrl: activity.repo.htmlUrl,
+          },
+        }));
+      let openIssues = 0;
+      for (const repository of searchedRepos) {
+        for (const issue of repository.issues) {
+          if (isOpenIssue(issue)) openIssues += 1;
+        }
+      }
+      const reposWithOpenPR = searchedRepos.filter(hasOpenPullRequest).length;
+      let lastSync = 0;
+      for (const repository of searchedRepos) {
+        const time = Date.parse(repository.lastSyncedAt ?? '');
+        if (Number.isFinite(time) && time > lastSync) lastSync = time;
+      }
+      const owners = new Map();
+      for (const repository of fixtures) {
+        const owner = owners.get(repository.owner.login) ?? { ...repository.owner, repoCount: 0 };
+        owner.repoCount += 1;
+        owners.set(repository.owner.login, owner);
+      }
+      return res.end(JSON.stringify({
+        activities,
+        filteredCount: filtered.length,
+        allActivityCount: statsSource.length,
+        kindCounts,
+        labels: availableLabels.map(label => ({ label, count: labelCounts.get(label) ?? 0 })),
+        owners: [...owners.values()],
+        totalRepos: fixtures.length,
+        ownerRepos: ownerRepos.length,
+        matchedRepos: matchingRepos.length,
+        searchedRepos: searchedRepos.length,
+        openIssues,
+        reposWithOpenPR,
+        lastSync: lastSync ? new Date(lastSync).toISOString() : '',
+        selectedKinds,
+        selectedLabels,
+        ranking,
+        selectedRepository: activeRepository,
+        page,
+        pageCount,
+        latest,
+      }));
+    }
     if (url.pathname === '/api/v1/repos') {
       const owner = url.searchParams.get('owner')?.toLowerCase();
       return res.end(JSON.stringify({ repositories: fixtures.filter(repository =>
@@ -294,12 +489,13 @@ test('repository ranking counts the full feed and filters exact repositories', a
       ['elsewhere/runner', 2], ['elsewhere/alpha', 1]];
     assert.deepEqual(counts(home), expected);
     assert.ok(home.includes('Top 5 of 6 repositories'));
-    assert.ok(home.includes('showing 100'));
-    assert.deepEqual(counts(await page('/?show=all')), expected);
+    assert.ok(home.includes('page 1 of 2'));
+    assert.equal(feedRows(home).length, 100);
+    assert.deepEqual(counts(await page('/?page=2')), expected);
   });
 
   await t.test('ranking links preserve combined filters and select one exact repository', async () => {
-    const home = await page('/?q=widget&owner=acme&view=user&period=30d&kind=pull&kind=issue&label=bug&show=all');
+    const home = await page('/?q=widget&owner=acme&view=user&period=30d&kind=pull&kind=issue&label=bug');
     assert.deepEqual(counts(home), [['acme/widget-tools', 2], ['acme/widget', 1]]);
     const target = rankingEntries(home).find(entry => entry.name === 'acme/widget');
     const params = target.href.searchParams;
@@ -308,7 +504,7 @@ test('repository ranking counts the full feed and filters exact repositories', a
     assert.equal(params.get('owner'), 'acme');
     assert.equal(params.get('view'), 'user');
     assert.equal(params.get('period'), '30d');
-    assert.equal(params.get('show'), 'all');
+    assert.equal(params.has('page'), false);
     assert.deepEqual(params.getAll('kind'), ['pull', 'issue']);
     assert.deepEqual(params.getAll('label'), ['bug']);
 
@@ -336,12 +532,13 @@ test('repository ranking counts the full feed and filters exact repositories', a
   });
 
   await t.test('repository selection ignores case and does not match name prefixes', async () => {
-    const home = await page('/?repo=ACME/WIDGET&show=all');
-    const rows = feedRows(home);
+    const first = await page('/?repo=ACME/WIDGET');
+    const second = await page('/?repo=ACME/WIDGET&page=2');
+    const rows = [...feedRows(first), ...feedRows(second)];
     assert.equal(rows.length, 104);
     assert.ok(rows.some(row => row.includes('Widget bug')));
     assert.ok(rows.every(row => !row.includes('Tools bug') && !row.includes('Tools feature')));
-    assert.equal(rankingEntries(home).find(entry => entry.active).name, 'acme/widget');
+    assert.equal(rankingEntries(first).find(entry => entry.active).name, 'acme/widget');
   });
 
   await t.test('single-repository rankings use the full bar width', async () => {

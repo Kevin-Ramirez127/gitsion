@@ -185,6 +185,10 @@ func (t *Tracker) Owners(ctx context.Context) ([]model.OwnerSummary, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ownersFromRepos(repos), nil
+}
+
+func ownersFromRepos(repos []model.Repository) []model.OwnerSummary {
 	byLogin := make(map[string]model.OwnerSummary)
 	for _, repo := range repos {
 		if !isPublicRepository(repo) {
@@ -213,7 +217,7 @@ func (t *Tracker) Owners(ctx context.Context) ([]model.OwnerSummary, error) {
 	sort.Slice(owners, func(i, j int) bool {
 		return strings.ToLower(owners[i].Login) < strings.ToLower(owners[j].Login)
 	})
-	return owners, nil
+	return owners
 }
 
 // Track validates, fetches and stores a new repository.

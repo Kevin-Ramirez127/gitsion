@@ -29,8 +29,8 @@ limit. Private repositories are never tracked.
   closures without a known actor use neutral wording; in the person view they
   appear under “Other activity” instead of the original author's name.
 - The feed and open-PR repository count inspect all cached pull requests.
-- Dedicated issues page with multi-select status and tag filters. The status tags sit at the start of the Tags group, tag options narrow to the issues that still match, and multiple selected tags must all be present. Separate open and closed sections keep ten-item pages and “Show more” buttons.
-- Dedicated pull request page with separate open and closed/merged sections, ten-item pages and “Show more” buttons.
+- Dedicated issues page with multi-select status and tag filters. The status tags sit at the start of the Tags group, tag options narrow to the issues that still match, and multiple selected tags must all be present. Separate open and closed sections keep ten-item pages with newer/older navigation.
+- Dedicated pull request page with separate open and closed/merged sections, ten-item pages and newer/older navigation.
 - Project-oriented feed by default, grouping activity by repository; switch to a person-oriented view that groups the same activity by actor.
 - Project groups collapse automatically: a project with no activity today shows only its newest activity, and any project with more than five activities shows the five newest. “Show more” expands the rest in place.
 - Always-visible search bar that matches project names, owners and cached contributors. Search combines with the feed filters and updates the dashboard in place.
@@ -39,6 +39,7 @@ limit. Private repositories are never tracked.
 - Repository detail page with the latest PR (open/merged/closed), up to 10 tags, open issues with labels, owner card and repository facts.
 - Background visibility checks every 15 minutes with a token, 30 minutes without one. Inactive repositories fetch full snapshots less often; manual refresh and “Sync all” bypass that schedule.
 - Temporary GitHub failures keep the previous good snapshot. A repository-level `404` or non-public visibility hides it until a successful public refresh; hidden records are rechecked automatically.
+- Feed aggregation, filtering, period windows, ranking and sorting happen once on the Go backend. The Cloudflare Worker renders a compact, pre-filtered page, and clean public HTML routes are cached in the edge Cache API for 30 seconds, keeping Worker CPU per request in the low milliseconds instead of parsing the full repository snapshot on every request.
 - Empty, stale, 404 and backend-unreachable states are handled in the UI.
 - Search-engine ready: canonical URLs, Open Graph, Twitter Cards and JSON-LD generated with [easeo](https://github.com/emiliano-go/easeo), plus dynamic `robots.txt` and `sitemap.xml` covering every tracked repository.
 - Bulk-import every repository from a GitHub organization/user profile, or from a JSON list, with the interactive `./import` script; `--prune` also untracks what that source does not list.
@@ -62,7 +63,7 @@ Inside a group, activities stay newest-first. The same filters work in both view
 | Repository | `?repo=acme/project` | Limits the feed and stats to that exact repository, case-insensitively. Click a ranking bar to select it; click again or use “Clear repository filter” to remove it. |
 | Activity type | `?kind=push`, `?kind=pull`, `?kind=issue` | Repeat the parameter to select several kinds; omit it for all. |
 | Issue label | `?label=bug` | Keeps only issue activities carrying any selected label. |
-| Show all | `?show=all` | Removes the default 100-activity cap. |
+| Page | `?page=2` | Shows the next 100 activities. The backend computes the filtered feed, counts and labels before slicing, so each page stays cheap. |
 
 Filters combine, for example `/?q=astro&view=user&kind=issue&label=bug`. The
 owners and filter sections start collapsed; the filter summary still shows the
@@ -363,6 +364,10 @@ proxied through Astro so the browser never needs the backend URL or the token.
 | `DELETE` | `/api/v1/repos/{owner}/{name}` | admin | Stop tracking (idempotent, `204`). |
 | `POST` | `/api/v1/repos/{owner}/{name}/refresh` | admin | Fetch a fresh snapshot (20s cooldown). |
 | `POST` | `/api/v1/sync` | admin | Queue a full background sync (60s cooldown, `202`). |
+| `GET` | `/api/v1/feed` | public | Pre-filtered, paginated dashboard feed plus aggregate counts and labels. |
+| `GET` | `/api/v1/issues` | public | Filtered issue lists, tag counts and pagination for `/issues`. |
+| `GET` | `/api/v1/pulls` | public | Paginated open and closed pull request lists for `/pulls`. |
+| `GET` | `/api/v1/sitemap` | public | Compact repository metadata for `sitemap.xml`. |
 | `GET` | `/api/v1/owners` | public | Owners derived from tracked repos, with counts. |
 | `GET` | `/api/v1/admin/session` | admin | Verify an admin token (`204`). |
 
@@ -463,8 +468,8 @@ MONGODB_TEST_URI=mongodb://localhost:27017 \
 - **Private repositories are not supported.** A `GITHUB_TOKEN` can raise the rate limit, but repositories whose visibility is not public are rejected and never shown.
 - Only the repository owner/org and top contributors (up to 100, used for search) are stored; there is no full collaborator or permission model.
 - Tags are the first 10 returned by GitHub's tags endpoint; GitHub does not expose tag dates there.
-- The feed is built from cached snapshots: attributed pushes from the latest 100 repository activity records, all cached pull requests, and cached open issues. Merge actors are available only when their matching activity is still in that window; other unknown actors remain unattributed. It defaults to the last 7 days with a 100-item display cap, grouped by project. `?period=30d` widens the time window, `?period=all` removes it, `?view=user` groups by actor and `?show=all` removes only the display cap.
-- The issues page (`/issues`) lists open and closed issues across tracked repositories. Status and tag filters share one multi-select Tags group: the status tags stay at the start, tag options narrow to the tags still present on the matching issues, and selecting several tags shows only issues that carry all of them. Each section shows ten items before “Show more”; the cache holds up to 100 open and 100 closed issues per repository.
+- The feed is built from cached snapshots: attributed pushes from the latest 100 repository activity records, all cached pull requests, and cached open issues. Merge actors are available only when their matching activity is still in that window; other unknown actors remain unattributed. It defaults to the last 7 days with a 100-item display cap, grouped by project. `?period=30d` widens the time window, `?period=all` removes it, `?view=user` groups by actor and `?page=N` walks older 100-activity pages.
+- The issues page (`/issues`) lists open and closed issues across tracked repositories. Status and tag filters share one multi-select Tags group: the status tags stay at the start, tag options narrow to the tags still present on the matching issues, and selecting several tags shows only issues that carry all of them. Each section shows ten items with newer/older navigation; the cache holds up to 100 open and 100 closed issues per repository.
 - The pull request page (`/pulls`) lists open and closed/merged pull requests across tracked repositories, with the same ten-item sections. The cache holds up to 100 pull requests per repository.
 - Issue lists on repository pages show cached open issues; the “open items” metric is GitHub's count and includes pull requests.
 - No webhooks, complete event history or multi-user accounts. The API reads cached snapshots; background sync plus manual refresh keeps them current. A new issue or PR on an otherwise idle repository may take up to 8x the base interval to appear; new pushes are detected on the next metadata check.

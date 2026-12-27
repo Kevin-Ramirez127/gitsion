@@ -1,13 +1,13 @@
-import type { Issue, PullRequest, Repository } from './types';
+import type { Issue, PullRequest, Repository, RepositoryRef } from './types';
 
 export interface IssueEntry {
   issue: Issue;
-  repo: Repository;
+  repo: RepositoryRef;
 }
 
 export interface PullRequestEntry {
   pr: PullRequest;
-  repo: Repository;
+  repo: RepositoryRef;
 }
 
 export interface TagCount {
@@ -51,8 +51,8 @@ function pullRequestTime(entry: PullRequestEntry, closed: boolean): number {
 }
 
 function compareEntries(
-  a: { repo: Repository; issue?: Issue; pr?: PullRequest },
-  b: { repo: Repository; issue?: Issue; pr?: PullRequest },
+  a: { repo: RepositoryRef; issue?: Issue; pr?: PullRequest },
+  b: { repo: RepositoryRef; issue?: Issue; pr?: PullRequest },
 ): number {
   const aNumber = a.issue?.number ?? a.pr?.number ?? 0;
   const bNumber = b.issue?.number ?? b.pr?.number ?? 0;

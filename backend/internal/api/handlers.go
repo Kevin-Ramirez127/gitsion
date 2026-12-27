@@ -132,6 +132,77 @@ func (s *server) listOwners(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"owners": owners})
 }
 
+func (s *server) feed(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	result, err := s.tracker.Feed(r.Context(), service.FeedQuery{
+		Owner:  query.Get("owner"),
+		Query:  query.Get("q"),
+		Repo:   query.Get("repo"),
+		Period: query.Get("period"),
+		Kinds:  query["kind"],
+		Labels: query["label"],
+		Page:   queryPage(query.Get("page")),
+	})
+	if err != nil {
+		s.log.Error("build activity feed failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load the feed")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=10, stale-while-revalidate=30")
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *server) issues(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	result, err := s.tracker.Issues(r.Context(), service.IssuesQuery{
+		Tags:       query["tag"],
+		States:     query["state"],
+		OpenPage:   queryPage(query.Get("openPage")),
+		ClosedPage: queryPage(query.Get("closedPage")),
+	})
+	if err != nil {
+		s.log.Error("build issues view failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load issues")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=10, stale-while-revalidate=30")
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *server) pulls(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	result, err := s.tracker.Pulls(r.Context(), service.PullsQuery{
+		OpenPage:   queryPage(query.Get("openPage")),
+		ClosedPage: queryPage(query.Get("closedPage")),
+	})
+	if err != nil {
+		s.log.Error("build pulls view failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load pull requests")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=10, stale-while-revalidate=30")
+	writeJSON(w, http.StatusOK, result)
+}
+
+func queryPage(raw string) int {
+	page, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || page < 1 {
+		return 1
+	}
+	return page
+}
+
+func (s *server) sitemap(w http.ResponseWriter, r *http.Request) {
+	entries, err := s.tracker.Sitemap(r.Context())
+	if err != nil {
+		s.log.Error("build sitemap data failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load sitemap data")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+	writeJSON(w, http.StatusOK, map[string]any{"repositories": entries})
+}
+
 // writeTrackError maps tracker and GitHub failures to API responses.
 func (s *server) writeTrackError(w http.ResponseWriter, err error) {
 	var cooldown *service.CooldownError
