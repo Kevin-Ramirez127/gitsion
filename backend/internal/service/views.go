@@ -108,10 +108,11 @@ type RepositoryRanking struct {
 
 // Feed builds the dashboard feed, filters and aggregates on the server.
 func (t *Tracker) Feed(ctx context.Context, q FeedQuery) (*FeedResult, error) {
-	allRepos, err := t.List(ctx, "")
+	data, err := t.views(ctx)
 	if err != nil {
 		return nil, err
 	}
+	allRepos := data.repos
 
 	ownerKey := strings.ToLower(strings.TrimSpace(q.Owner))
 	terms := searchTerms(q.Query)
@@ -186,7 +187,7 @@ func (t *Tracker) Feed(ctx context.Context, q FeedQuery) (*FeedResult, error) {
 		selectedLabels = append(selectedLabels, label)
 	}
 
-	source := buildFeedActivities(matched)
+	source := data.activitiesFor(matched)
 	windowed := filterFeedPeriod(source, q.Period, time.Now().UTC())
 	statsActivities := filterFeedRepo(windowed, repoKey)
 
@@ -438,10 +439,11 @@ type IssuesResult struct {
 
 // Issues builds all filters and the first page of issues on the server.
 func (t *Tracker) Issues(ctx context.Context, q IssuesQuery) (*IssuesResult, error) {
-	repos, err := t.List(ctx, "")
+	data, err := t.views(ctx)
 	if err != nil {
 		return nil, err
 	}
+	repos := data.repos
 	all := collectIssues(repos)
 	allStateCounts := countIssueStates(all)
 	allTags := countIssueTags(all)
@@ -589,10 +591,11 @@ type PullsResult struct {
 
 // Pulls builds the pull request page payload on the server.
 func (t *Tracker) Pulls(ctx context.Context, q PullsQuery) (*PullsResult, error) {
-	repos, err := t.List(ctx, "")
+	data, err := t.views(ctx)
 	if err != nil {
 		return nil, err
 	}
+	repos := data.repos
 	all := collectPullRequests(repos)
 	open := make([]PullRequestEntry, 0)
 	closed := make([]PullRequestEntry, 0)
@@ -1108,10 +1111,11 @@ type SitemapRepo struct {
 // Sitemap returns repository metadata without the activity arrays, so the
 // sitemap does not have to transfer and parse every cached snapshot.
 func (t *Tracker) Sitemap(ctx context.Context) ([]SitemapRepo, error) {
-	repos, err := t.List(ctx, "")
+	data, err := t.views(ctx)
 	if err != nil {
 		return nil, err
 	}
+	repos := data.repos
 	entries := make([]SitemapRepo, 0, len(repos))
 	for _, repo := range repos {
 		var issuesUpdated, pullsUpdated time.Time
